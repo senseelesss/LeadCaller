@@ -1,19 +1,12 @@
+import { clampTurnDelayMs, guardMutatingApi } from "@/lib/api-guard";
 import { LeadInputSchema } from "@/lib/contracts";
 import { runPipeline } from "@/orchestrator";
 
 const MAX_CONCURRENT_RUNS = 3;
 let activeRuns = 0;
 
-function refuseCrossSitePost(request: Request): Response | null {
-  const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") {
-    return Response.json({ error: "Forbidden" }, { status: 403 });
-  }
-  return null;
-}
-
 export async function POST(request: Request) {
-  const blocked = refuseCrossSitePost(request);
+  const blocked = await guardMutatingApi(request);
   if (blocked) return blocked;
 
   if (activeRuns >= MAX_CONCURRENT_RUNS) {
@@ -41,6 +34,8 @@ export async function POST(request: Request) {
     );
   }
 
+  const safeDelay = clampTurnDelayMs(turnDelayMs, 2_000);
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -60,7 +55,7 @@ export async function POST(request: Request) {
             callerMode === "demo"
               ? callerMode
               : undefined,
-          turnDelayMs: typeof turnDelayMs === "number" ? turnDelayMs : undefined,
+          turnDelayMs: safeDelay,
           onEvent: send,
         });
       } catch (error) {
@@ -82,7 +77,7 @@ export async function POST(request: Request) {
   return new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
+      "Cache-Control": "private, no-store, no-transform",
       Connection: "keep-alive",
     },
   });

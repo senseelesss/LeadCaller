@@ -1,6 +1,7 @@
 import { runCaller } from "@/agents/caller";
 import { runCloser } from "@/agents/closer";
 import { runScout } from "@/agents/scout";
+import { guardMutatingApi } from "@/lib/api-guard";
 import {
   AgentNameSchema,
   BriefSchema,
@@ -8,19 +9,11 @@ import {
   TranscriptSchema,
 } from "@/lib/contracts";
 
-function refuseCrossSitePost(request: Request): Response | null {
-  const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") {
-    return Response.json({ error: "Forbidden" }, { status: 403 });
-  }
-  return null;
-}
-
 export async function POST(
   request: Request,
   context: { params: Promise<{ agent: string }> }
 ) {
-  const blocked = refuseCrossSitePost(request);
+  const blocked = await guardMutatingApi(request);
   if (blocked) return blocked;
 
   const { agent: agentParam } = await context.params;
@@ -45,13 +38,19 @@ export async function POST(
     if (agent === "scout") {
       const lead = LeadInputSchema.parse(body);
       const brief = await runScout(lead);
-      return Response.json({ agent, output: brief });
+      return Response.json(
+        { agent, output: brief },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
     }
 
     if (agent === "caller") {
       const brief = BriefSchema.parse(body);
       const transcript = await runCaller(brief);
-      return Response.json({ agent, output: transcript });
+      return Response.json(
+        { agent, output: transcript },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
     }
 
     const record =
@@ -69,7 +68,10 @@ export async function POST(
       brief,
       skipDeliveries: false,
     });
-    return Response.json({ agent, output: closer });
+    return Response.json(
+      { agent, output: closer },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return Response.json({ error: message }, { status: 500 });

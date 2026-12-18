@@ -1,5 +1,8 @@
+import http from "node:http";
+import https from "node:https";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import type { LookupFunction } from "node:net";
 
 const FETCH_TIMEOUT_MS = 5_000;
 const SEARCH_TIMEOUT_MS = 5_000;
@@ -13,6 +16,13 @@ export class UnsafeUrlError extends Error {
     super(message);
     this.name = "UnsafeUrlError";
   }
+}
+
+export interface ResolvedSafeUrl {
+  url: URL;
+  /** First public address after DNS check — used to pin the TCP connect (anti DNS rebinding). */
+  pinnedAddress: string;
+  pinnedFamily: 4 | 6;
 }
 
 function ipv4ToInt(ip: string): number {
@@ -39,14 +49,13 @@ function isPrivateOrReservedIPv4(ip: string): boolean {
     inRange("172.16.0.0", 12) ||
     inRange("192.168.0.0", 16) ||
     inRange("100.64.0.0", 10) ||
-    inRange("224.0.0.0", 4) || // multicast
-    inRange("240.0.0.0", 4) || // reserved
+    inRange("224.0.0.0", 4) ||
+    inRange("240.0.0.0", 4) ||
     ip === "255.255.255.255"
   );
 }
 
 function normalizeIPv6(ip: string): string {
-  // Expand :: and lowercase for prefix checks.
   const lower = ip.toLowerCase();
   if (!lower.includes("::")) {
     const parts = lower.split(":");
@@ -62,16 +71,12 @@ function normalizeIPv6(ip: string): string {
 
 function isPrivateOrReservedIPv6(ip: string): boolean {
   const normalized = normalizeIPv6(ip);
-  if (normalized === "0000:0000:0000:0000:0000:0000:0000:0001") return true; // ::1
-  if (normalized === "0000:0000:0000:0000:0000:0000:0000:0000") return true; // ::
-  // Unique local fc00::/7
+  if (normalized === "0000:0000:0000:0000:0000:0000:0000:0001") return true;
+  if (normalized === "0000:0000:0000:0000:0000:0000:0000:0000") return true;
   const first = Number.parseInt(normalized.slice(0, 4), 16);
   if ((first & 0xfe00) === 0xfc00) return true;
-  // Link-local fe80::/10
   if ((first & 0xffc0) === 0xfe80) return true;
-  // Multicast ff00::/8
   if ((first & 0xff00) === 0xff00) return true;
-  // IPv4-mapped ::ffff:x.x.x.x
   if (normalized.startsWith("0000:0000:0000:0000:0000:ffff:")) {
     const mappedHex = normalized.slice("0000:0000:0000:0000:0000:ffff:".length);
     const [hi, lo] = mappedHex.split(":");
@@ -83,9 +88,7 @@ function isPrivateOrReservedIPv6(ip: string): boolean {
       const v4 = `${a}.${b}.${c}.${d}`;
       if (isIP(v4) === 4) return isPrivateOrReservedIPv4(v4);
     }
-    // Also handle dotted quad form already expanded oddly
   }
-  // Common dotted form inside brackets already handled via isIP === 4 path
   const dotted = ip.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
   if (dotted?.[1] && isIP(dotted[1]) === 4) {
     return isPrivateOrReservedIPv4(dotted[1]);
@@ -103,11 +106,32 @@ function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
+function assertAddressPublic(address: string, family: number): void {
+  if (family === 4 || isIP(address) === 4) {
+    if (isPrivateOrReservedIPv4(address)) {
+      throw new UnsafeUrlError(`Resolved private/reserved IPv4: ${address}`);
+    }
+    return;
+  }
+  if (family === 6 || isIP(address) === 6) {
+    if (isPrivateOrReservedIPv6(address)) {
+      throw new UnsafeUrlError(`Resolved private/reserved IPv6: ${address}`);
+    }
+    return;
+  }
+  throw new UnsafeUrlError(`Unrecognized resolved address: ${address}`);
+}
+
 /**
  * Throws UnsafeUrlError if the URL is not a safe public http(s) target.
- * Performs scheme/host/port checks and DNS resolution of all addresses.
+ * Returns the URL plus a pinned public IP so connect cannot be rebound.
  */
 export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  const resolved = await resolveSafePublicUrl(rawUrl);
+  return resolved.url;
+}
+
+export async function resolveSafePublicUrl(rawUrl: string): Promise<ResolvedSafeUrl> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -135,16 +159,12 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
 
   const literalKind = isIP(hostname);
   if (literalKind === 4) {
-    if (isPrivateOrReservedIPv4(hostname)) {
-      throw new UnsafeUrlError(`Blocked private/reserved IPv4: ${hostname}`);
-    }
-    return parsed;
+    assertAddressPublic(hostname, 4);
+    return { url: parsed, pinnedAddress: hostname, pinnedFamily: 4 };
   }
   if (literalKind === 6) {
-    if (isPrivateOrReservedIPv6(hostname)) {
-      throw new UnsafeUrlError(`Blocked private/reserved IPv6: ${hostname}`);
-    }
-    return parsed;
+    assertAddressPublic(hostname, 6);
+    return { url: parsed, pinnedAddress: hostname, pinnedFamily: 6 };
   }
 
   let addresses: Array<{ address: string; family: number }>;
@@ -159,20 +179,12 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   }
 
   for (const { address, family } of addresses) {
-    if (family === 4 || isIP(address) === 4) {
-      if (isPrivateOrReservedIPv4(address)) {
-        throw new UnsafeUrlError(`Resolved private/reserved IPv4: ${address}`);
-      }
-    } else if (family === 6 || isIP(address) === 6) {
-      if (isPrivateOrReservedIPv6(address)) {
-        throw new UnsafeUrlError(`Resolved private/reserved IPv6: ${address}`);
-      }
-    } else {
-      throw new UnsafeUrlError(`Unrecognized resolved address: ${address}`);
-    }
+    assertAddressPublic(address, family);
   }
 
-  return parsed;
+  const first = addresses[0]!;
+  const family: 4 | 6 = first.family === 6 || isIP(first.address) === 6 ? 6 : 4;
+  return { url: parsed, pinnedAddress: first.address, pinnedFamily: family };
 }
 
 function stripHtml(html: string): { title: string; text: string } {
@@ -201,42 +213,88 @@ function stripHtml(html: string): { title: string; text: string } {
   return { title, text: cleaned };
 }
 
-async function readBodyLimited(res: Response, maxBytes: number): Promise<string> {
-  if (!res.body) {
-    const text = await res.text();
-    return text.slice(0, maxBytes);
-  }
+function pinnedLookup(address: string, family: 4 | 6): LookupFunction {
+  return ((_hostname, options, callback) => {
+    const cb =
+      typeof options === "function"
+        ? options
+        : (callback as (err: NodeJS.ErrnoException | null, address: string, family: number) => void);
+    cb(null, address, family);
+  }) as LookupFunction;
+}
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+interface PinnedHttpResult {
+  statusCode: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      chunks.push(value.slice(0, Math.max(0, maxBytes - (total - value.byteLength))));
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore
+async function pinnedRequest(
+  target: ResolvedSafeUrl,
+  signal: AbortSignal
+): Promise<PinnedHttpResult> {
+  const { url, pinnedAddress, pinnedFamily } = target;
+  const lib = url.protocol === "https:" ? https : http;
+  const port = url.port
+    ? Number(url.port)
+    : url.protocol === "https:"
+      ? 443
+      : 80;
+
+  return new Promise((resolve, reject) => {
+    const req = lib.request(
+      {
+        protocol: url.protocol,
+        hostname: pinnedAddress,
+        port,
+        path: `${url.pathname}${url.search}`,
+        method: "GET",
+        headers: {
+          Host: url.host,
+          "User-Agent": "LeadCaller-Scout/0.1 (+research; respectful)",
+          Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+          Connection: "close",
+        },
+        lookup: pinnedLookup(pinnedAddress, pinnedFamily),
+        servername: url.hostname.replace(/^\[|\]$/g, ""),
+        timeout: FETCH_TIMEOUT_MS,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          if (total >= MAX_RESPONSE_BYTES) return;
+          const remaining = MAX_RESPONSE_BYTES - total;
+          const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+          chunks.push(slice);
+          total += slice.length;
+          if (total >= MAX_RESPONSE_BYTES) {
+            res.destroy();
+          }
+        });
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+        res.on("error", reject);
       }
-      break;
-    }
-    chunks.push(value);
-  }
+    );
 
-  const merged = new Uint8Array(Math.min(total, maxBytes));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const remaining = merged.length - offset;
-    if (remaining <= 0) break;
-    merged.set(chunk.subarray(0, remaining), offset);
-    offset += Math.min(chunk.length, remaining);
-  }
-  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+    const onAbort = () => {
+      req.destroy(new Error("aborted"));
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 export interface FetchPageResult {
@@ -249,68 +307,70 @@ export interface FetchPageResult {
 
 export async function fetchPage(rawUrl: string): Promise<FetchPageResult> {
   try {
-    let current = await assertSafePublicUrl(rawUrl);
+    let current = await resolveSafePublicUrl(rawUrl);
     let redirects = 0;
 
     while (true) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
       try {
-        const res = await fetch(current.toString(), {
-          method: "GET",
-          redirect: "manual",
-          signal: controller.signal,
-          headers: {
-            "User-Agent": "LeadCaller-Scout/0.1 (+research; respectful)",
-            Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
-          },
-        });
+        // Re-resolve immediately before connect to shrink the DNS-rebinding window,
+        // then pin TCP to that public IP (custom lookup) so mid-flight rebinding cannot
+        // steer the socket at a private address.
+        current = await resolveSafePublicUrl(current.url.toString());
+        const res = await pinnedRequest(current, controller.signal);
 
-        if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get("location");
+        if (res.statusCode >= 300 && res.statusCode < 400) {
+          const location = Array.isArray(res.headers.location)
+            ? res.headers.location[0]
+            : res.headers.location;
           if (!location) {
             return {
-              url: current.toString(),
+              url: current.url.toString(),
               title: "",
               text: "",
               ok: false,
-              error: `Redirect without Location header (${res.status})`,
+              error: `Redirect without Location header (${res.statusCode})`,
             };
           }
           redirects += 1;
           if (redirects > MAX_REDIRECTS) {
             return {
-              url: current.toString(),
+              url: current.url.toString(),
               title: "",
               text: "",
               ok: false,
               error: "Too many redirects",
             };
           }
-          const nextUrl = new URL(location, current).toString();
-          current = await assertSafePublicUrl(nextUrl);
+          const nextUrl = new URL(location, current.url).toString();
+          current = await resolveSafePublicUrl(nextUrl);
           continue;
         }
 
-        if (!res.ok) {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
           return {
-            url: current.toString(),
+            url: current.url.toString(),
             title: "",
             text: "",
             ok: false,
-            error: `HTTP ${res.status}`,
+            error: `HTTP ${res.statusCode}`,
           };
         }
 
-        const body = await readBodyLimited(res, MAX_RESPONSE_BYTES);
-        const { title, text } = stripHtml(body);
-        return { url: current.toString(), title, text, ok: true };
+        const { title, text } = stripHtml(res.body);
+        return { url: current.url.toString(), title, text, ok: true };
       } finally {
         clearTimeout(timer);
       }
     }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+  } catch (error) {
+    const message =
+      error instanceof UnsafeUrlError
+        ? error.message
+        : error instanceof Error
+          ? error.message
+          : String(error);
     return {
       url: rawUrl,
       title: "",
@@ -321,62 +381,61 @@ export async function fetchPage(rawUrl: string): Promise<FetchPageResult> {
   }
 }
 
-export interface WebSearchResultItem {
-  title: string;
-  url: string;
-  snippet: string;
-}
-
 export interface WebSearchResult {
   query: string;
-  results: WebSearchResultItem[];
+  results: Array<{ title: string; url: string; snippet: string }>;
   provider: "apify" | "ddg" | "none";
 }
 
-async function searchViaApify(query: string, token: string): Promise<WebSearchResult | null> {
+async function searchApify(query: string): Promise<WebSearchResult | null> {
+  const token = process.env.APIFY_API_TOKEN?.trim();
+  if (!token) return null;
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), APIFY_TIMEOUT_MS);
   try {
-    const endpoint =
-      `https://api.apify.com/v2/acts/apify~google-search-scraper/run-sync-get-dataset-items` +
-      `?token=${encodeURIComponent(token)}`;
-
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        queries: query,
-        maxPagesPerQuery: 1,
-        resultsPerPage: 5,
-        languageCode: "en",
-        mobileResults: false,
-      }),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) return null;
-    const data = (await res.json()) as unknown;
-    const items = Array.isArray(data) ? data : [];
-    const results: WebSearchResultItem[] = [];
-
-    for (const item of items) {
-      const organic = (item as { organicResults?: unknown }).organicResults;
-      if (!Array.isArray(organic)) continue;
-      for (const row of organic) {
-        const r = row as { title?: string; url?: string; description?: string; snippet?: string };
-        if (r.url && r.title) {
-          results.push({
-            title: String(r.title).slice(0, 200),
-            url: String(r.url),
-            snippet: String(r.description ?? r.snippet ?? "").slice(0, 400),
-          });
-        }
-        if (results.length >= 5) break;
+    const res = await fetch(
+      `https://api.apify.com/v2/acts/apify~google-search-scraper/run-sync-get-dataset-items?token=${encodeURIComponent(token)}`,
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          queries: query,
+          maxPagesPerQuery: 1,
+          resultsPerPage: 5,
+        }),
       }
-      if (results.length >= 5) break;
-    }
+    );
+    if (!res.ok) return null;
+    const items = (await res.json()) as Array<{
+      title?: string;
+      url?: string;
+      description?: string;
+      organicResults?: Array<{ title?: string; url?: string; description?: string }>;
+    }>;
 
-    return { query, results, provider: "apify" };
+    const results: WebSearchResult["results"] = [];
+    for (const item of items ?? []) {
+      if (item.organicResults) {
+        for (const organic of item.organicResults) {
+          if (organic.url && organic.title) {
+            results.push({
+              title: organic.title,
+              url: organic.url,
+              snippet: organic.description ?? "",
+            });
+          }
+        }
+      } else if (item.url && item.title) {
+        results.push({
+          title: item.title,
+          url: item.url,
+          snippet: item.description ?? "",
+        });
+      }
+    }
+    return { query, results: results.slice(0, 5), provider: "apify" };
   } catch {
     return null;
   } finally {
@@ -384,105 +443,47 @@ async function searchViaApify(query: string, token: string): Promise<WebSearchRe
   }
 }
 
-function parseDuckDuckGoHtml(html: string): WebSearchResultItem[] {
-  const results: WebSearchResultItem[] = [];
-
-  // html.duckduckgo.com result links
-  const linkRe =
-    /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = linkRe.exec(html)) !== null) {
-    const url = decodeHtmlEntities(match[1] ?? "").trim();
-    const title = decodeHtmlEntities(match[2]?.replace(/<[^>]+>/g, "") ?? "")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!url || !title || !/^https?:\/\//i.test(url)) continue;
-    results.push({ title, url, snippet: "" });
-    if (results.length >= 5) break;
-  }
-
-  if (results.length === 0) {
-    // lite.duckduckgo.com style
-    const liteRe = /<a[^>]+rel="nofollow"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-    while ((match = liteRe.exec(html)) !== null) {
-      const url = decodeHtmlEntities(match[1] ?? "").trim();
-      const title = decodeHtmlEntities(match[2]?.replace(/<[^>]+>/g, "") ?? "")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (!url || !title || !/^https?:\/\//i.test(url)) continue;
-      if (url.includes("duckduckgo.com")) continue;
-      results.push({ title, url, snippet: "" });
-      if (results.length >= 5) break;
-    }
-  }
-
-  // Snippets from result__snippet when present
-  const snippetRe = /<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<td[^>]*class="[^"]*result-snippet[^"]*"[^>]*>([\s\S]*?)<\/td>/gi;
-  const snippets: string[] = [];
-  while ((match = snippetRe.exec(html)) !== null) {
-    const raw = match[1] ?? match[2] ?? "";
-    snippets.push(
-      decodeHtmlEntities(raw.replace(/<[^>]+>/g, ""))
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 400)
-    );
-  }
-  for (let i = 0; i < results.length; i += 1) {
-    if (snippets[i]) results[i]!.snippet = snippets[i]!;
-  }
-
-  return results;
-}
-
-function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
-}
-
-async function searchViaDuckDuckGo(query: string): Promise<WebSearchResult | null> {
+async function searchDuckDuckGo(query: string): Promise<WebSearchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
   try {
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-    const res = await fetch(url, {
-      method: "GET",
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "LeadCaller-Scout/0.1 (+research; respectful)",
-        Accept: "text/html",
-      },
-    });
-    if (!res.ok) return null;
-    const html = await readBodyLimited(res, MAX_RESPONSE_BYTES);
-    const results = parseDuckDuckGoHtml(html);
-    return { query, results, provider: "ddg" };
+    const res = await fetch(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "LeadCaller-Scout/0.1",
+          Accept: "text/html",
+        },
+      }
+    );
+    if (!res.ok) {
+      return { query, results: [], provider: "none" };
+    }
+    const html = await res.text();
+    const results: WebSearchResult["results"] = [];
+    const re =
+      /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|td|div)>)?/gi;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(html)) && results.length < 5) {
+      const url = match[1] ?? "";
+      const title = (match[2] ?? "").replace(/<[^>]+>/g, "").trim();
+      const snippet = (match[3] ?? "").replace(/<[^>]+>/g, "").trim();
+      if (url.startsWith("http") && title) {
+        results.push({ title, url, snippet });
+      }
+    }
+    return { query, results, provider: results.length ? "ddg" : "none" };
   } catch {
-    return null;
+    return { query, results: [], provider: "none" };
   } finally {
     clearTimeout(timer);
   }
 }
 
 export async function webSearch(query: string): Promise<WebSearchResult> {
-  const q = query.trim();
-  if (!q) {
-    return { query, results: [], provider: "none" };
-  }
-
-  const token = process.env.APIFY_API_TOKEN?.trim();
-  if (token) {
-    const apify = await searchViaApify(q, token);
-    if (apify) return apify;
-  }
-
-  const ddg = await searchViaDuckDuckGo(q);
-  if (ddg) return ddg;
-
-  return { query: q, results: [], provider: "none" };
+  const apify = await searchApify(query);
+  if (apify && apify.results.length > 0) return apify;
+  return searchDuckDuckGo(query);
 }

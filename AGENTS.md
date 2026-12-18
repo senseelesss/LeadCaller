@@ -15,3 +15,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## LeadCaller project rules
+- Hackathon MVP, deadline 18:00 today. Reliability of the live demo > features.
+- Pipeline: Scout (pre-call) → Caller "Lena" (only agent speaking during call) → Closer (post-call). Contracts in `lib/contracts.ts` are FROZEN — do not change schemas without asking.
+- Never break fallback modes (demo / grok-sim). Every new integration must degrade gracefully when its env key is missing.
+- Never invent third-party API endpoints. If docs are missing, stop and ask for them.
+- Stay inside the files listed in your task. Small commits, run `npm run typecheck && npm test` before each commit.
+

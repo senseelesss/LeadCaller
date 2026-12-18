@@ -20,17 +20,19 @@ function envSet(...keys: string[]): boolean {
 }
 
 function supabaseServiceKey(): string | undefined {
+  // Prefer SUPABASE_SERVICE_KEY; keep SERVICE_ROLE_KEY as legacy fallback.
   return (
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
     process.env.SUPABASE_SERVICE_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
     undefined
   );
 }
 
 function telegramChatId(): string | undefined {
+  // Prefer MANAGER_CHAT_ID; keep TELEGRAM_CHAT_ID as legacy fallback.
   return (
-    process.env.TELEGRAM_CHAT_ID?.trim() ||
     process.env.MANAGER_CHAT_ID?.trim() ||
+    process.env.TELEGRAM_CHAT_ID?.trim() ||
     undefined
   );
 }
@@ -59,7 +61,7 @@ export async function syncToSupabase(
       sent: false,
       mode: "mock",
       detail:
-        "Preview mode (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY or SUPABASE_SERVICE_KEY not configured)",
+        "Preview mode (SUPABASE_URL / SUPABASE_SERVICE_KEY not configured)",
     };
   }
 
@@ -118,7 +120,7 @@ export async function sendTelegramCard(cardText: string): Promise<IntegrationDel
       sent: false,
       mode: "mock",
       detail:
-        "Preview mode (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID or MANAGER_CHAT_ID not configured)",
+        "Preview mode (TELEGRAM_BOT_TOKEN / MANAGER_CHAT_ID not configured)",
     };
   }
 

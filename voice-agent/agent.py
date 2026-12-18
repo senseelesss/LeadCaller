@@ -109,7 +109,7 @@ async def _notify_webhook(event_type: str, payload: dict[str, Any]) -> None:
 
 async def _send_telegram_card(card: str) -> bool:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("MANAGER_CHAT_ID") or "").strip()
+    chat_id = (os.getenv("MANAGER_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
     if not token or not chat_id:
         return False
     try:
@@ -228,11 +228,17 @@ async def entrypoint(ctx: JobContext) -> None:
     )
 
     mazed_api_key = os.getenv("MAZED_API_KEY", "").strip()
-    mazed_base_url = os.getenv("MAZED_API_URL", "https://api.mazed.ai/v1").strip()
+    # Do not invent a Mazed base URL — mentor must provide MAZED_API_URL.
+    mazed_base_url = os.getenv("MAZED_API_URL", "").strip()
     voice = os.getenv("MAZED_VOICE", "sophie").strip()
 
     if not mazed_api_key:
-        logger.warning("MAZED_API_KEY is not set; set it before connecting to Mazed Percept-1.")
+        raise RuntimeError("MAZED_API_KEY is not set; cannot start Percept-1 session.")
+    if not mazed_base_url:
+        raise RuntimeError(
+            "MAZED_API_URL is not set. Ask the Mazed mentor for the official Realtime base URL "
+            "before starting the worker — do not invent endpoints."
+        )
 
     session = AgentSession(
         llm=lk_openai.realtime.RealtimeModel(
