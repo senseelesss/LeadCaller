@@ -29,7 +29,7 @@ export function parseAgentCliArgs(argv: string[], defaultFixture: string): CliAr
 }
 
 export async function readJsonFile(filePath: string): Promise<unknown> {
-  const resolved = path.resolve(process.cwd(), filePath);
+  const resolved = path.resolve(/*turbopackIgnore: true*/ process.cwd(), filePath);
   const raw = await readFile(resolved, "utf-8");
   return JSON.parse(raw);
 }
@@ -37,7 +37,7 @@ export async function readJsonFile(filePath: string): Promise<unknown> {
 export async function writeJsonOutput(data: unknown, outputPath?: string): Promise<void> {
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
   if (outputPath) {
-    const resolved = path.resolve(process.cwd(), outputPath);
+    const resolved = path.resolve(/*turbopackIgnore: true*/ process.cwd(), outputPath);
     await writeFile(resolved, serialized, "utf-8");
   }
   process.stdout.write(serialized);

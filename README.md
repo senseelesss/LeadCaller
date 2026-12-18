@@ -84,7 +84,15 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Open the dashboard, pick a preset (e.g. **Café Lindengasse**), confirm consent, and click **Run 3-Agent Pipeline**.
+### Routes
+
+| Path | Purpose |
+|------|---------|
+| `/` | Landing + opt-in form (consent required) |
+| `/call` | Browser call room (demo / Mazed / LiveKit when configured) |
+| `/dashboard` | Live 3-column Scout → Caller → Closer console |
+
+Open `/`, pick a preset (e.g. **Café Lindengasse**), confirm consent, and submit — or go straight to `/dashboard` and click **Run 3-Agent Pipeline**.
 
 ### Optional: Python LiveKit voice worker
 

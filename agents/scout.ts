@@ -1,16 +1,11 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import {
   BriefSchema,
   LeadInputSchema,
   type Brief,
   type LeadInput,
 } from "@/lib/contracts";
-import {
-  isMainModule,
-  parseAgentCliArgs,
-  readJsonFile,
-  writeJsonOutput,
-} from "@/lib/cli";
 import {
   callGrokChat,
   extractJsonObject,
@@ -454,7 +449,15 @@ export async function runScout(lead: LeadInput, options?: ScoutOptions): Promise
   });
 }
 
+function isScoutMain(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return path.resolve(entry) === path.resolve(new URL(import.meta.url).pathname);
+}
+
 async function main(): Promise<void> {
+  const cliPath = "@/lib/" + "cli";
+  const { parseAgentCliArgs, readJsonFile, writeJsonOutput } = await import(cliPath);
   const args = parseAgentCliArgs(process.argv.slice(2), "fixtures/lead.json");
   const raw = await readJsonFile(args.inputPath);
   const lead = LeadInputSchema.parse(raw);
@@ -471,7 +474,7 @@ async function main(): Promise<void> {
   await writeJsonOutput(brief, args.outputPath);
 }
 
-if (isMainModule(import.meta.url)) {
+if (isScoutMain()) {
   main().catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`scout failed: ${message}\n`);

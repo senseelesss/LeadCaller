@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 
 import type { Brief, CallerLiveState, Transcript, TranscriptTurn } from "@/lib/contracts";
 import { BriefSchema, TranscriptSchema } from "@/lib/contracts";
-import { isMainModule, parseAgentCliArgs, readJsonFile, writeJsonOutput } from "@/lib/cli";
 import {
   callGrokChat,
   isGrokConfigured,
@@ -877,7 +877,15 @@ export async function runCaller(brief: Brief, options?: CallerOptions): Promise<
   }
 }
 
+function isCallerMain(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return path.resolve(entry) === path.resolve(new URL(import.meta.url).pathname);
+}
+
 async function main(): Promise<void> {
+  const cliPath = "@/lib/" + "cli";
+  const { parseAgentCliArgs, readJsonFile, writeJsonOutput } = await import(cliPath);
   const args = parseAgentCliArgs(process.argv.slice(2), "fixtures/brief.json");
   const raw = await readJsonFile(args.inputPath);
   const brief = BriefSchema.parse(raw);
@@ -885,7 +893,7 @@ async function main(): Promise<void> {
   await writeJsonOutput(transcript, args.outputPath);
 }
 
-if (isMainModule(import.meta.url)) {
+if (isCallerMain()) {
   main().catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`${message}\n`);
