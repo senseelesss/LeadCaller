@@ -46,14 +46,30 @@ export interface GrokChatResult {
 }
 
 const DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1";
-const DEFAULT_XAI_MODEL = "grok-3-mini";
 
 export function isGrokConfigured(): boolean {
   return Boolean(process.env.XAI_API_KEY && process.env.XAI_API_KEY.trim().length > 0);
 }
 
+/**
+ * Resolve the xAI model for live calls.
+ * Prefers an explicit override, then `process.env.XAI_MODEL`.
+ * Never silently hardcodes a model id — ask on-site when unset.
+ */
 export function getGrokModel(override?: string): string {
-  return override || process.env.XAI_MODEL || DEFAULT_XAI_MODEL;
+  const model = override?.trim() || process.env.XAI_MODEL?.trim();
+  if (!model) {
+    throw new Error(
+      "XAI_MODEL is not set. Ask on-site for the current model id before making live xAI calls (do not assume grok-3-mini)."
+    );
+  }
+  return model;
+}
+
+/** Non-throwing peek for status / health UIs. */
+export function peekGrokModel(override?: string): string | null {
+  const model = override?.trim() || process.env.XAI_MODEL?.trim();
+  return model || null;
 }
 
 export function extractJsonObject(raw: string): unknown {
