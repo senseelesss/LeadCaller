@@ -1,0 +1,11 @@
+{
+  "lead_id": "a9f8c2d1-4b7e-4c1a-9f31-8b2d5a6e1070",
+  "name": "Markus Huber",
+  "company": "Café Lindengasse",
+  "company_summary": "Small café in 1070 Neubau, 40 seats, opened 2015",
+  "stated_request": "Renovate the main room",
+  "need_hypothesis": "Refresh interior before spring season",
+  "likely_objections": ["price", "downtime of the café"],
+  "opening_hook": "Mention spring season and minimal closing days",
+  "language": "de"
+}

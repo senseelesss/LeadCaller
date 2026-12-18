@@ -1,0 +1,61 @@
+{
+  "lead_id": "a9f8c2d1-4b7e-4c1a-9f31-8b2d5a6e1070",
+  "call_id": "c7e3b190-2d4f-4a8e-b912-3f6a7c8d9e01",
+  "turns": [
+    {
+      "role": "agent",
+      "text": "Grüß Gott Herr Huber, hier ist Lena vom Wiener Renovierungsstudio. Sie haben wegen Ihres Cafés in der Lindengasse geschrieben – gerade vor der Frühlingssaison lässt sich der Hauptraum mit minimalen Schließtagen auffrischen. Passt es Ihnen gerade für zwei Minuten?",
+      "ts": 0
+    },
+    {
+      "role": "lead",
+      "text": "Hallo Frau Lena, ja kurz geht es. Genau, wir haben rund 40 Sitzplätze im Neubau und wollen den Hauptraum moderner machen, aber wir können das Lokal maximal vier Tage schließen.",
+      "ts": 11
+    },
+    {
+      "role": "agent",
+      "text": "Vier Tage sind absolut machbar, wenn wir Materialien vorproduzieren und im Schichtbetrieb arbeiten. Geht es vor allem um Wände, Beleuchtung und Theke oder auch um den Boden?",
+      "ts": 22
+    },
+    {
+      "role": "lead",
+      "text": "Vor allem Wandgestaltung, neue Lichtakzente und eine Auffrischung der Holztheke. Der Boden bleibt. Preislich habe ich allerdings etwas Sorge, dass ein Studio in Wien schnell zu teuer wird.",
+      "ts": 35
+    },
+    {
+      "role": "agent",
+      "text": "Verstehe ich total. Genau deshalb arbeiten wir mit fixen Paketpreisen ohne Überraschungen. In welchem Budgetrahmen planen Sie ungefähr, damit ich Ihnen realistische Optionen zeigen kann?",
+      "ts": 47
+    },
+    {
+      "role": "lead",
+      "text": "Wir dachten an 15.000 bis 20.000 Euro, Start idealerweise im März vor Ostern. Ich bin der Inhaber und entscheide das selbst.",
+      "ts": 60
+    },
+    {
+      "role": "agent",
+      "text": "Das passt sehr gut zusammen, Herr Huber. Unser Projektleiter könnte am Montag, 22. Dezember um 15:00 Uhr direkt bei Ihnen im Café vorbeikommen und zwei Budgetvarianten mit 4-Tage-Zeitplan mitbringen. Sollen wir das fixieren?",
+      "ts": 73
+    },
+    {
+      "role": "lead",
+      "text": "Perfekt, Montag 15:00 Uhr im Café passt wunderbar. Ich freue mich auf den Termin!",
+      "ts": 86
+    }
+  ],
+  "collected": {
+    "need": "Main room refresh (walls, lighting accents, wood counter) for 40-seat café with max 4 closing days",
+    "budget": "15,000–20,000 EUR",
+    "timeline": "Start in March before Easter",
+    "decision_maker": "Markus Huber (owner, sole decision maker)"
+  },
+  "objections": [
+    { "type": "downtime of the café", "handled": true },
+    { "type": "price", "handled": true }
+  ],
+  "meeting": {
+    "starts_at": "2026-12-22T15:00",
+    "booked": true
+  },
+  "outcome": "booked"
+}
