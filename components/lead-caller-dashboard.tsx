@@ -7,7 +7,10 @@ import {
   ChevronUp,
   CircleAlert,
   RefreshCw,
+  RotateCcw,
+  Rocket,
   Workflow,
+  Zap,
 } from "lucide-react";
 import { AgentColumn } from "@/components/agent-column";
 import { LeadIntakeForm } from "@/components/lead-intake-form";
@@ -35,39 +38,50 @@ type IntegrationModes = {
   telegram: boolean;
 };
 
+type ServiceState = "live" | "demo" | "unknown";
+
 type AgentRuntime = {
   status: AgentStatus;
   startedAt?: number;
+  elapsedMs?: number;
   error?: string | null;
 };
 
-const EMPTY_LEAD: LeadInput = {
-  name: "",
-  company: "",
-  email: "",
-  phone: "",
-  website: "",
-  message: "",
-  language: "de",
-};
-
 const DEFAULT_PRESET = LEAD_PRESETS[0];
+const FAST_DEMO_DELAY_MS = 300;
 
-function modeLabel(live: boolean): string {
-  return live ? "Live API" : "Sample/Demo Fallback";
+function serviceState(live: boolean | undefined, statusKnown: boolean): ServiceState {
+  if (!statusKnown) return "unknown";
+  return live ? "live" : "demo";
 }
 
-function modeClass(live: boolean): string {
-  return live
-    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-100"
-    : "border-amber-500/35 bg-amber-500/10 text-amber-100";
+function modeLabel(state: ServiceState): string {
+  if (state === "live") return "Live";
+  if (state === "demo") return "Sample/Demo";
+  return "Unknown";
+}
+
+function dotClass(state: ServiceState): string {
+  if (state === "live") return "bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.55)]";
+  if (state === "demo") return "bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.45)]";
+  return "bg-red-400 shadow-[0_0_10px_rgba(248,113,113,0.45)]";
+}
+
+function modeClass(state: ServiceState): string {
+  if (state === "live") {
+    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-50";
+  }
+  if (state === "demo") {
+    return "border-amber-500/40 bg-amber-500/10 text-amber-50";
+  }
+  return "border-red-500/40 bg-red-500/10 text-red-50";
 }
 
 export function LeadCallerDashboard() {
   return (
     <Suspense
       fallback={
-        <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
+        <div className="flex flex-1 items-center justify-center p-8 text-base text-muted-foreground sm:text-lg">
           Loading LeadCaller console…
         </div>
       }
@@ -86,6 +100,7 @@ function LeadCallerDashboardInner() {
     supabase: false,
     telegram: false,
   });
+  const [statusKnown, setStatusKnown] = useState(false);
   const [lead, setLead] = useState<LeadInput>(DEFAULT_PRESET.lead);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(
     DEFAULT_PRESET.id
@@ -117,7 +132,10 @@ function LeadCallerDashboardInner() {
     (async () => {
       try {
         const res = await fetch("/api/status");
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (!cancelled) setStatusKnown(false);
+          return;
+        }
         const data = (await res.json()) as {
           integrations?: IntegrationModes;
           presets?: LeadPreset[];
@@ -125,8 +143,9 @@ function LeadCallerDashboardInner() {
         if (cancelled) return;
         if (data.integrations) setIntegrations(data.integrations);
         if (data.presets?.length) setPresets(data.presets);
+        setStatusKnown(true);
       } catch {
-        // Status endpoint optional for first paint
+        if (!cancelled) setStatusKnown(false);
       }
     })();
     return () => {
@@ -174,6 +193,7 @@ function LeadCallerDashboardInner() {
         [agent]: {
           status: "working",
           startedAt: prev[agent].startedAt ?? event.ts,
+          elapsedMs: undefined,
           error: null,
         },
       }));
@@ -187,10 +207,18 @@ function LeadCallerDashboardInner() {
     }
 
     if (event.status === "done") {
-      setAgents((prev) => ({
-        ...prev,
-        [agent]: { status: "done", startedAt: undefined, error: null },
-      }));
+      setAgents((prev) => {
+        const started = prev[agent].startedAt ?? event.ts;
+        return {
+          ...prev,
+          [agent]: {
+            status: "done",
+            startedAt: undefined,
+            elapsedMs: Math.max(0, event.ts - started),
+            error: null,
+          },
+        };
+      });
       if (agent === "scout") setBrief(event.payload as Brief);
       if (agent === "caller") {
         setTranscript(event.payload as Transcript);
@@ -207,77 +235,104 @@ function LeadCallerDashboardInner() {
         "message" in event.payload
           ? String((event.payload as { message: unknown }).message)
           : "Agent failed";
-      setAgents((prev) => ({
-        ...prev,
-        [agent]: { status: "error", startedAt: undefined, error: message },
-      }));
+      setAgents((prev) => {
+        const started = prev[agent].startedAt;
+        return {
+          ...prev,
+          [agent]: {
+            status: "error",
+            startedAt: undefined,
+            elapsedMs: started ? Math.max(0, event.ts - started) : prev[agent].elapsedMs,
+            error: message,
+          },
+        };
+      });
       setPipelineError(message);
     }
   }, []);
 
-  const runPipeline = useCallback(async () => {
-    if (!consent) {
-      setConsentError("Consent is required before starting the AI voice call.");
-      return;
-    }
-    setConsentError(null);
-    setRunning(true);
-    resetStage();
-
-    try {
-      const res = await fetch("/api/pipeline/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(lead),
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: res.statusText }));
-        throw new Error(
-          typeof err === "object" && err && "error" in err
-            ? String((err as { error: unknown }).error)
-            : "Pipeline request failed"
-        );
+  const runPipeline = useCallback(
+    async (options?: { turnDelayMs?: number; leadOverride?: LeadInput }) => {
+      const activeLead = options?.leadOverride ?? lead;
+      // Fast demo forces consent on; other launches still require the checkbox.
+      if (!consent && !options?.leadOverride) {
+        setConsentError("Consent is required before starting the AI voice call.");
+        return;
       }
+      setConsentError(null);
+      setRunning(true);
+      resetStage();
 
-      if (!res.body) throw new Error("No event stream returned from pipeline");
+      const turnDelayMs = options?.turnDelayMs ?? FAST_DEMO_DELAY_MS;
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
+      try {
+        const res = await fetch("/api/pipeline/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...activeLead, turnDelayMs }),
+        });
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ error: res.statusText }));
+          throw new Error(
+            typeof err === "object" && err && "error" in err
+              ? String((err as { error: unknown }).error)
+              : "Pipeline request failed"
+          );
+        }
 
-        const chunks = buffer.split("\n\n");
-        buffer = chunks.pop() ?? "";
+        if (!res.body) throw new Error("No event stream returned from pipeline");
 
-        for (const chunk of chunks) {
-          const lines = chunk.split("\n");
-          let dataLine = "";
-          for (const line of lines) {
-            if (line.startsWith("data:")) {
-              dataLine += line.slice(5).trim();
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const chunks = buffer.split("\n\n");
+          buffer = chunks.pop() ?? "";
+
+          for (const chunk of chunks) {
+            const lines = chunk.split("\n");
+            let dataLine = "";
+            for (const line of lines) {
+              if (line.startsWith("data:")) {
+                dataLine += line.slice(5).trim();
+              }
+            }
+            if (!dataLine) continue;
+            try {
+              const event = JSON.parse(dataLine) as PipelineEvent;
+              applyEvent(event);
+            } catch {
+              // ignore malformed SSE frames
             }
           }
-          if (!dataLine) continue;
-          try {
-            const event = JSON.parse(dataLine) as PipelineEvent;
-            applyEvent(event);
-          } catch {
-            // ignore malformed SSE frames
-          }
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setPipelineError(message);
+      } finally {
+        setRunning(false);
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setPipelineError(message);
-    } finally {
-      setRunning(false);
-    }
-  }, [applyEvent, consent, lead, resetStage]);
+    },
+    [applyEvent, consent, lead, resetStage]
+  );
+
+  const runFastDemo = useCallback(async () => {
+    const preset = presets[0] ?? DEFAULT_PRESET;
+    setSelectedPresetId(preset.id);
+    setLead(preset.lead);
+    setConsent(true);
+    setConsentError(null);
+    await runPipeline({
+      turnDelayMs: FAST_DEMO_DELAY_MS,
+      leadOverride: preset.lead,
+    });
+  }, [presets, runPipeline]);
 
   const integrationPills = useMemo(
     () =>
@@ -289,16 +344,26 @@ function LeadCallerDashboardInner() {
           ["Supabase", integrations.supabase],
           ["Telegram", integrations.telegram],
         ] as const
-      ).map(([name, live]) => (
-        <Badge
-          key={name}
-          variant="outline"
-          className={cn("text-xs sm:text-sm", modeClass(live))}
-        >
-          {name} · {modeLabel(live)}
-        </Badge>
-      )),
-    [integrations]
+      ).map(([name, live]) => {
+        const state = serviceState(live, statusKnown);
+        return (
+          <Badge
+            key={name}
+            variant="outline"
+            className={cn(
+              "gap-2 px-3 py-1.5 text-sm font-medium sm:text-base",
+              modeClass(state)
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn("size-2.5 shrink-0 rounded-full", dotClass(state))}
+            />
+            {name} · {modeLabel(state)}
+          </Badge>
+        );
+      }),
+    [integrations, statusKnown]
   );
 
   const stageComplete =
@@ -306,47 +371,93 @@ function LeadCallerDashboardInner() {
     agents.caller.status === "done" &&
     agents.closer.status === "done";
 
+  const meetingStartsAt =
+    liveState?.meeting?.starts_at ||
+    transcript?.meeting?.starts_at ||
+    null;
+  const meetingBooked =
+    liveState?.meeting?.booked ?? transcript?.meeting?.booked ?? false;
+
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-4 px-3 py-4 sm:px-5 lg:px-6">
-      <header className="rounded-xl border border-border/70 bg-card/70 px-4 py-4 backdrop-blur-sm sm:px-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+    <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-5 px-3 py-4 sm:px-5 lg:px-6">
+      <header className="rounded-xl border border-border/70 bg-card/70 px-4 py-5 backdrop-blur-sm sm:px-6">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-amber-200/80">
+            <p className="text-sm font-semibold uppercase tracking-[0.2em] text-amber-200/85">
               Live stage console
             </p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+            <h1 className="mt-1.5 text-3xl font-semibold tracking-tight text-foreground sm:text-4xl lg:text-[2.65rem]">
               LeadCaller — Vienna Renovation Studio
             </h1>
-            <p className="mt-1 max-w-2xl text-sm text-muted-foreground sm:text-base">
+            <p className="mt-2 max-w-3xl text-base text-muted-foreground sm:text-lg">
               Form → Scout research → Lena voice qualification → Closer scoring
               & manager delivery.
             </p>
           </div>
-          <div className="flex flex-col items-start gap-2 lg:items-end">
+          <div className="flex flex-col items-start gap-2.5 lg:items-end">
             <Badge
               variant="outline"
-              className="gap-1.5 border-sky-500/35 bg-sky-500/10 text-sm text-sky-100"
+              className="gap-1.5 border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-sm text-sky-50 sm:text-base"
             >
-              <Workflow className="size-3.5" />
-              Pipeline Flow · Form → Scout → Caller → Closer
+              <Workflow className="size-4" />
+              Pipeline · Form → Scout → Caller → Closer
             </Badge>
             {running ? (
-              <Badge className="gap-1.5 bg-amber-500/20 text-amber-100">
-                <Activity className="size-3.5 pulse-dot" />
+              <Badge className="gap-1.5 bg-amber-500/25 px-3 py-1.5 text-sm text-amber-50 sm:text-base">
+                <Activity className="size-4 pulse-dot" />
                 Streaming live
               </Badge>
             ) : stageComplete ? (
-              <Badge className="bg-emerald-500/20 text-emerald-100">
+              <Badge className="bg-emerald-500/25 px-3 py-1.5 text-sm text-emerald-50 sm:text-base">
                 Run complete
               </Badge>
             ) : (
-              <Badge variant="outline" className="text-muted-foreground">
-                Ready — 1-click presets loaded
+              <Badge
+                variant="outline"
+                className="px-3 py-1.5 text-sm text-muted-foreground sm:text-base"
+              >
+                Ready — projector demo presets loaded
               </Badge>
             )}
           </div>
         </div>
-        <div className="mt-4 flex flex-wrap gap-2">{integrationPills}</div>
+
+        <div className="mt-5 flex flex-wrap gap-2.5">{integrationPills}</div>
+
+        <div className="mt-5 flex flex-wrap items-center gap-2.5">
+          <Button
+            size="lg"
+            disabled={running}
+            onClick={runFastDemo}
+            className="h-12 gap-2 bg-amber-500 px-5 text-base font-semibold text-zinc-950 hover:bg-amber-400 sm:text-lg"
+          >
+            <Zap className="size-5" />
+            Fast demo
+          </Button>
+          <Button
+            size="lg"
+            disabled={running || !consent}
+            onClick={() => runPipeline({ turnDelayMs: FAST_DEMO_DELAY_MS })}
+            className="h-12 gap-2 border border-emerald-400/35 bg-emerald-500/15 px-5 text-base text-emerald-50 hover:bg-emerald-500/25 sm:text-lg"
+            variant="outline"
+          >
+            <Rocket className="size-5" />
+            {running ? "Pipeline running…" : "Run pipeline"}
+          </Button>
+          <Button
+            variant="outline"
+            size="lg"
+            disabled={running}
+            onClick={handleReset}
+            className="h-12 gap-2 px-5 text-base sm:text-lg"
+          >
+            <RotateCcw className="size-5" />
+            Reset demo
+          </Button>
+          <p className="w-full text-sm text-muted-foreground sm:ml-1 sm:w-auto">
+            Fast path uses {FAST_DEMO_DELAY_MS}ms turn delay (capped ≤2s server-side).
+          </p>
+        </div>
       </header>
 
       <LeadIntakeForm
@@ -366,14 +477,14 @@ function LeadCallerDashboardInner() {
           if (value) setConsentError(null);
         }}
         onSelectPreset={handleSelectPreset}
-        onRun={runPipeline}
+        onRun={() => runPipeline({ turnDelayMs: FAST_DEMO_DELAY_MS })}
         onReset={handleReset}
       />
 
       {pipelineError ? (
-        <div className="flex flex-col gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2 text-sm text-red-100 sm:text-base">
-            <CircleAlert className="mt-0.5 size-4 shrink-0" />
+        <div className="flex flex-col gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2 text-base text-red-50 sm:text-lg">
+            <CircleAlert className="mt-0.5 size-5 shrink-0" />
             <div>
               <p className="font-semibold">Pipeline error</p>
               <p className="text-red-100/90">{pipelineError}</p>
@@ -381,8 +492,8 @@ function LeadCallerDashboardInner() {
           </div>
           <Button
             variant="outline"
-            className="gap-2 border-red-400/40 text-red-50"
-            onClick={runPipeline}
+            className="h-11 gap-2 border-red-400/40 text-base text-red-50"
+            onClick={() => runPipeline({ turnDelayMs: FAST_DEMO_DELAY_MS })}
             disabled={running || !consent}
           >
             <RefreshCw className="size-4" />
@@ -391,11 +502,12 @@ function LeadCallerDashboardInner() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <AgentColumn
           agent="scout"
           status={agents.scout.status}
           startedAt={agents.scout.startedAt}
+          elapsedMs={agents.scout.elapsedMs}
           brief={brief}
           error={agents.scout.error}
         />
@@ -403,6 +515,7 @@ function LeadCallerDashboardInner() {
           agent="caller"
           status={agents.caller.status}
           startedAt={agents.caller.startedAt}
+          elapsedMs={agents.caller.elapsedMs}
           transcript={transcript}
           liveState={liveState}
           openingHook={brief?.opening_hook}
@@ -412,7 +525,10 @@ function LeadCallerDashboardInner() {
           agent="closer"
           status={agents.closer.status}
           startedAt={agents.closer.startedAt}
+          elapsedMs={agents.closer.elapsedMs}
           closer={closer}
+          meetingStartsAt={meetingStartsAt}
+          meetingBooked={meetingBooked}
           error={agents.closer.error}
         />
       </div>
@@ -420,46 +536,46 @@ function LeadCallerDashboardInner() {
       <section className="rounded-xl border border-border/70 bg-card/70 backdrop-blur-sm">
         <button
           type="button"
-          className="flex w-full items-center justify-between px-4 py-3 text-left"
+          className="flex w-full items-center justify-between px-4 py-4 text-left sm:px-5"
           onClick={() => setEventsOpen((v) => !v)}
         >
           <div>
-            <h2 className="text-base font-semibold">Live Event Stream</h2>
-            <p className="text-sm text-muted-foreground">
+            <h2 className="text-lg font-semibold sm:text-xl">Live Event Stream</h2>
+            <p className="text-sm text-muted-foreground sm:text-base">
               Orchestrator handoffs · brief.json → transcript.json → result.json
             </p>
           </div>
           {eventsOpen ? (
-            <ChevronDown className="size-4 text-muted-foreground" />
+            <ChevronDown className="size-5 text-muted-foreground" />
           ) : (
-            <ChevronUp className="size-4 text-muted-foreground" />
+            <ChevronUp className="size-5 text-muted-foreground" />
           )}
         </button>
         {eventsOpen ? (
-          <div className="border-t border-border/60 px-3 pb-3 pt-2">
+          <div className="border-t border-border/60 px-3 pb-4 pt-2 sm:px-4">
             {events.length === 0 ? (
-              <p className="px-1 py-6 text-center text-sm text-muted-foreground">
-                No events yet. Launch a pipeline to watch Scout → Caller → Closer
+              <p className="px-1 py-8 text-center text-base text-muted-foreground">
+                No events yet. Launch Fast demo to watch Scout → Caller → Closer
                 handoffs in real time.
               </p>
             ) : (
-              <ScrollArea className="h-44">
-                <ul className="space-y-1.5 pr-2">
+              <ScrollArea className="h-48">
+                <ul className="space-y-2 pr-2">
                   {events.map((event, index) => (
                     <li
                       key={`${event.run_id}-${event.agent}-${event.ts}-${index}`}
-                      className="stream-line flex flex-wrap items-center gap-2 rounded-md border border-border/50 bg-black/20 px-3 py-2 font-mono text-xs sm:text-sm"
+                      className="stream-line flex flex-wrap items-center gap-2 rounded-md border border-border/50 bg-black/20 px-3 py-2.5 font-mono text-sm sm:text-base"
                     >
                       <span className="tabular text-muted-foreground">
                         {new Date(event.ts).toLocaleTimeString()}
                       </span>
-                      <Badge variant="outline" className="capitalize">
+                      <Badge variant="outline" className="capitalize text-sm">
                         {event.agent}
                       </Badge>
                       <Badge
                         variant="outline"
                         className={cn(
-                          "capitalize",
+                          "capitalize text-sm",
                           event.status === "working" &&
                             "border-amber-500/40 text-amber-100",
                           event.status === "done" &&

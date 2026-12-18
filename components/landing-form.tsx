@@ -89,13 +89,13 @@ export function LandingForm() {
     <div className="mx-auto grid w-full max-w-6xl gap-10 px-4 py-10 lg:grid-cols-[1.1fr_0.9fr] lg:items-start lg:py-16">
       <section className="space-y-8">
         <div className="space-y-4">
-          <p className="text-sm font-medium uppercase tracking-[0.2em] text-amber-200/90">
+          <p className="text-sm font-medium uppercase tracking-[0.22em] text-amber-200/90 sm:text-base">
             LeadCaller
           </p>
-          <h1 className="max-w-xl text-4xl font-semibold tracking-tight text-foreground sm:text-5xl">
+          <h1 className="max-w-xl text-4xl font-semibold tracking-tight text-foreground sm:text-5xl lg:text-6xl">
             Form to qualified voice call in under three minutes.
           </h1>
-          <p className="max-w-lg text-lg text-muted-foreground">
+          <p className="max-w-lg text-lg text-muted-foreground sm:text-xl">
             Scout researches the lead, Lena qualifies live with AI disclosure,
             Closer scores and notifies your sales manager — without mid-call
             multi-agent lag.
@@ -208,15 +208,16 @@ export function LandingForm() {
             required
           />
 
-          <label className="flex items-start gap-3 rounded-lg border border-border/60 bg-background/40 px-3 py-3 text-sm">
+          <label className="flex items-start gap-3 rounded-lg border border-border/60 bg-background/40 px-3 py-3 text-sm sm:text-base">
             <input
               type="checkbox"
-              className="mt-1"
+              className="mt-1 size-4 accent-amber-400"
               checked={consent}
               onChange={(e) => {
                 setConsent(e.target.checked);
                 setError(null);
               }}
+              required
             />
             <span>
               I consent to an immediate AI voice qualification call from LeadCaller
