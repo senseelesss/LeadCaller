@@ -1,10 +1,12 @@
 """
-LeadCaller Python Voice Agent — LiveKit Agents + Mazed Percept-1.
+LeadCaller Python Voice Agent — LiveKit Agents + official Mazed Percept-1 plugin.
 
-Single-agent voice design: during a live call ONLY Lena speaks (zero mid-call
-chaining to Scout or Closer). Receives Scout's brief.json via room metadata,
-discloses AI identity in turn 1, qualifies the lead using 5 lightweight
-@function_tool calls, and hands transcript.json to Closer / Telegram on end_call.
+Docs: https://percept.mazed.ai
+Plugin: livekit-plugins-mazed (RealtimeModel)
+
+During the call ONLY Lena speaks (zero mid-call chaining to Scout/Closer).
+Scout's brief.json arrives via room metadata. On end_call we POST transcript
+to the Next.js closer route (when LEADCALLER_BACKEND_URL is set).
 """
 
 from __future__ import annotations
@@ -18,33 +20,23 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    RunContext,
+    cli,
+    function_tool,
+)
+from livekit.plugins import mazed
 
+load_dotenv(".env.local")
 load_dotenv()
 
 logger = logging.getLogger("leadcaller.voice_agent")
 
-try:
-    from livekit.agents import (
-        Agent,
-        AgentSession,
-        JobContext,
-        RunContext,
-        WorkerOptions,
-        cli,
-        function_tool,
-    )
-    from livekit.plugins import openai as lk_openai
-except ImportError:  # pragma: no cover - allows syntax/unit inspection without livekit installed
-    Agent = object  # type: ignore[assignment,misc]
-    AgentSession = None  # type: ignore[assignment]
-    JobContext = Any  # type: ignore[assignment,misc]
-    RunContext = Any  # type: ignore[assignment,misc]
-    WorkerOptions = None  # type: ignore[assignment]
-    cli = None  # type: ignore[assignment]
-
-    def function_tool(fn: Any) -> Any:  # type: ignore[misc]
-        return fn
-
+AGENT_NAME = "leadcaller-lena"
 
 DEFAULT_SLOTS = [
     "2026-12-22T15:00+01:00",
@@ -70,41 +62,47 @@ class CallState:
 
 
 def build_lena_instructions(brief: dict[str, Any] | None = None) -> str:
-    brief_block = ""
-    if brief:
-        brief_block = (
-            f"Before the call you received this briefing from Scout: {json.dumps(brief, ensure_ascii=False)}.\n"
-            "Use opening_hook in your first or second turn. Anticipate likely_objections. "
-            "Never read the briefing aloud or reveal how you know things beyond what the lead wrote "
-            "and public info about their company.\n\n"
-        )
+    """Percept-1 beta is English-only — keep live voice instructions in English."""
+    brief = brief or {}
+    opening_hook = brief.get("opening_hook") or "Mention their renovation request briefly"
+    objections = brief.get("likely_objections") or []
+    company = brief.get("company") or "their business"
+    name = brief.get("name") or "there"
+    stated = brief.get("stated_request") or "a renovation project"
+    summary = brief.get("company_summary") or "unknown"
 
-    return (
-        f"{brief_block}"
-        "You are Lena, the AI voice assistant for a Vienna renovation studio.\n"
-        "MANDATORY LEGAL RULE: In your very first sentence, clearly disclose that you are an AI assistant.\n"
-        "Keep every turn short (1-3 spoken sentences) for natural, low-latency conversation.\n"
-        "Your goal:\n"
-        "1. Greet warmly, disclose AI identity, and weave in the opening_hook.\n"
-        "2. Qualify need, budget, timeline, and decision maker — call update_qualification as soon as you learn each.\n"
-        "3. Handle objections concisely (fixed packages, minimal downtime) and call log_objection.\n"
-        "4. Call get_available_slots, offer 3 slots, and call book_meeting once confirmed.\n"
-        "5. Summarize next steps and call end_call with summary, score (1-10), and next_step."
-    )
+    return f"""You are Lena, the AI voice assistant for a Vienna renovation studio.
+MANDATORY: In your very first sentence, clearly disclose that you are an AI assistant.
+Keep every turn short (1-3 spoken sentences). This is a live phone-style call.
+
+Lead context from Scout research (use naturally; never read JSON aloud):
+- Name: {name}
+- Company: {company} ({summary})
+- Stated request: {stated}
+- Opening hook to weave into turn 1 or 2: {opening_hook}
+- Likely objections to anticipate: {", ".join(objections) if objections else "price, downtime"}
+
+Your goals:
+1. Greet warmly, disclose AI identity, and use the opening hook.
+2. Qualify need, budget, timeline, and decision maker — call update_qualification as soon as you learn each.
+3. Handle objections with fixed-price packages and minimal downtime — call log_objection.
+4. Call get_available_slots, offer up to 3 slots, book with book_meeting once confirmed.
+5. Summarize and call end_call with summary, score (1-10), and next_step.
+"""
 
 
-async def _notify_webhook(event_type: str, payload: dict[str, Any]) -> None:
+async def _notify_backend(payload: dict[str, Any]) -> None:
     webhook_url = os.getenv("LEADCALLER_BACKEND_URL", "").strip()
     if not webhook_url:
         return
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=8.0) as client:
             await client.post(
                 f"{webhook_url.rstrip('/')}/api/agents/closer",
-                json={"event": event_type, **payload},
+                json=payload,
             )
     except Exception as exc:
-        logger.warning("Failed posting %s to backend: %s", event_type, exc)
+        logger.warning("Failed posting end_call to backend: %s", exc)
 
 
 async def _send_telegram_card(card: str) -> bool:
@@ -125,10 +123,9 @@ async def _send_telegram_card(card: str) -> bool:
 
 
 class LenaVoiceAgent(Agent):
-    """LiveKit Agent powered by Mazed Percept-1 speech-to-speech."""
-
     def __init__(self, state: CallState) -> None:
         self.state = state
+        # @function_tool methods on this Agent subclass are registered automatically.
         super().__init__(instructions=build_lena_instructions(state.brief))
 
     @function_tool
@@ -157,13 +154,17 @@ class LenaVoiceAgent(Agent):
         return f"Logged objection '{type}'."
 
     @function_tool
-    async def get_available_slots(self, context: RunContext, date_range: str = "next_week") -> list[str]:
+    async def get_available_slots(
+        self, context: RunContext, date_range: str = "next_week"
+    ) -> list[str]:
         """Return 3 available consultation slots for the renovation studio."""
         _ = date_range
         return list(DEFAULT_SLOTS)
 
     @function_tool
-    async def book_meeting(self, context: RunContext, slot: str, notes: str = "") -> str:
+    async def book_meeting(
+        self, context: RunContext, slot: str, notes: str = ""
+    ) -> str:
         """Book a consultation meeting slot for the lead."""
         self.state.meeting_starts_at = slot.strip()
         self.state.meeting_booked = True
@@ -207,61 +208,82 @@ class LenaVoiceAgent(Agent):
             f"Next step: {next_step}"
         )
         await _send_telegram_card(telegram_card)
-        await _notify_webhook("end_call", {"transcript": transcript_payload, "brief": self.state.brief})
-        return f"Call finalized at {datetime.now(timezone.utc).isoformat()} with score {clamped_score}/10."
+        await _notify_backend(
+            {
+                "transcript": transcript_payload,
+                "brief": self.state.brief,
+                "skipDeliveries": False,
+            }
+        )
+        return (
+            f"Call finalized at {datetime.now(timezone.utc).isoformat()} "
+            f"with score {clamped_score}/10."
+        )
 
 
+server = AgentServer()
+
+
+@server.rtc_session(agent_name=AGENT_NAME)
 async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
 
     metadata_raw = getattr(ctx.room, "metadata", "") or "{}"
     try:
-        metadata = json.loads(metadata_raw)
+        metadata = json.loads(metadata_raw) if metadata_raw else {}
     except json.JSONDecodeError:
         metadata = {}
 
     brief = metadata.get("brief", {}) if isinstance(metadata, dict) else {}
+    if not isinstance(brief, dict):
+        brief = {}
+
     state = CallState(
         lead_id=str(brief.get("lead_id") or metadata.get("lead_id") or "lead-livekit"),
         call_id=str(getattr(ctx.room, "name", "call-livekit")),
-        brief=brief if isinstance(brief, dict) else {},
+        brief=brief,
     )
 
-    mazed_api_key = os.getenv("MAZED_API_KEY", "").strip()
-    # Do not invent a Mazed base URL — mentor must provide MAZED_API_URL.
-    mazed_base_url = os.getenv("MAZED_API_URL", "").strip()
-    voice = os.getenv("MAZED_VOICE", "sophie").strip()
+    if not os.getenv("MAZED_API_KEY", "").strip():
+        raise RuntimeError("MAZED_API_KEY is not set")
 
-    if not mazed_api_key:
-        raise RuntimeError("MAZED_API_KEY is not set; cannot start Percept-1 session.")
-    if not mazed_base_url:
-        raise RuntimeError(
-            "MAZED_API_URL is not set. Ask the Mazed mentor for the official Realtime base URL "
-            "before starting the worker — do not invent endpoints."
-        )
+    # Official default is https://percept.mazed.ai — only override when mentor says so.
+    voice = os.getenv("MAZED_VOICE", "sophie").strip() or "sophie"
+    keyterms = [
+        str(brief.get("company") or ""),
+        str(brief.get("name") or ""),
+        "Vienna",
+        "renovation",
+    ]
+    keyterms = [k for k in keyterms if k]
 
     session = AgentSession(
-        llm=lk_openai.realtime.RealtimeModel(
-            model="percept-1",
+        llm=mazed.realtime.RealtimeModel(
             voice=voice,
-            api_key=mazed_api_key,
-            base_url=mazed_base_url,
+            keyterms=keyterms,
+            participant_identity=metadata.get("participant_identity")
+            if isinstance(metadata, dict)
+            else None,
         )
     )
 
     agent = LenaVoiceAgent(state)
-    await session.start(room=ctx.room, agent=agent)
+
+    @session.on("error")
+    def on_error(ev: Any) -> None:
+        logger.error("session error: %s", getattr(ev, "error", ev))
+
+    await session.start(agent=agent, room=ctx.room)
+
+    hook = brief.get("opening_hook") or "their renovation request"
     await session.generate_reply(
         instructions=(
-            "Start the call now: warmly greet the lead, explicitly state that you are Lena, "
-            "an AI assistant for the Vienna renovation studio, and weave in the opening_hook."
+            "Start the call now in English: warmly greet the lead, explicitly state that "
+            f"you are Lena, an AI assistant for the Vienna renovation studio, and weave in "
+            f"this opening hook: {hook}"
         )
     )
 
 
 if __name__ == "__main__":
-    if cli is None or WorkerOptions is None:
-        raise SystemExit(
-            "Install livekit-agents first: pip install -r voice-agent/requirements.txt"
-        )
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
+    cli.run_app(server)

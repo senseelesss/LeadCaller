@@ -59,8 +59,8 @@ npm run agent:closer -- fixtures/transcript.json
 |-------|------------|
 | Frontend | Next.js (App Router), TypeScript, Tailwind, shadcn/ui |
 | Orchestration | Node/TS (`orchestrator.ts`), SSE + WebSocket events |
-| Voice (browser demo) | Mazed Percept-1 via `lib/mazed.ts` + demo/Grok-sim fallback |
-| Voice (LiveKit path) | Python LiveKit Agents + Mazed Percept-1 (`voice-agent/`) |
+| Voice (live) | Browser `livekit-client` → LiveKit room → Python `voice-agent` + official [`livekit-plugins-mazed`](https://percept.mazed.ai) (`RealtimeModel`) |
+| Voice (fallback) | Demo / Grok-sim text qualification when LiveKit keys are missing |
 | Database | Supabase Postgres (`supabase/schema.sql`) |
 | Notifications | Telegram Bot API |
 | Optional LLM | xAI Grok (`XAI_API_KEY`) for Scout / Closer / Caller sim |
@@ -79,6 +79,7 @@ npm install
 
 # Configure (optional keys — demo works without them)
 cp .env.example .env.local
+# For live voice: MAZED_API_KEY + LIVEKIT_URL/API_KEY/API_SECRET
 
 # Dev server
 npm run dev
@@ -94,15 +95,22 @@ npm run dev
 
 Open `/`, pick a preset (e.g. **Café Lindengasse**), confirm consent, and submit — or go straight to `/dashboard` and click **Run 3-Agent Pipeline**.
 
-### Optional: Python LiveKit voice worker
+### Live Mazed Percept-1 call
+
+1. Create a free LiveKit Cloud project → copy `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`.
+2. Set `MAZED_API_KEY` (and optional `MAZED_API_URL=https://percept.mazed.ai`).
+3. Start the Python worker (must stay running during the demo):
 
 ```bash
 cd voice-agent
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-# Set MAZED_API_KEY, LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET
 python agent.py dev
 ```
+
+4. Open `/call` → **Start live call** → allow mic → speak English with Lena.
+
+Docs: [percept.mazed.ai](https://percept.mazed.ai). Percept-1 beta is **English only**.
 
 ### Apply Supabase schema
 

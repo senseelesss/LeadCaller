@@ -223,20 +223,33 @@ async function checkLivekit(): Promise<CheckResult> {
   }
 }
 
-function checkMazed(): CheckResult {
+async function checkMazed(): Promise<CheckResult> {
   const key = env("MAZED_API_KEY");
-  const url = env("MAZED_API_URL");
-  // Do NOT call invented Mazed HTTP APIs — env presence only.
-  if (!key && !url) {
-    return { ok: false, reason: "MAZED_API_KEY and MAZED_API_URL unset (no HTTP probe)" };
+  // Official default from https://percept.mazed.ai — not an invented endpoint.
+  const url = (env("MAZED_API_URL") || "https://percept.mazed.ai").replace(/\/$/, "");
+  if (!key) {
+    return { ok: false, reason: "MAZED_API_KEY unset" };
   }
-  if (key && url) {
-    return { ok: true, reason: "MAZED_API_KEY + MAZED_API_URL set (no HTTP probe)" };
+  try {
+    const res = await fetch(`${url}/v1/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) {
+      return { ok: false, reason: `health HTTP ${res.status} (${url})` };
+    }
+    const data = (await res.json()) as { ok?: boolean; model?: string };
+    if (!data.ok) {
+      return { ok: false, reason: `health not ok (${url})` };
+    }
+    return {
+      ok: true,
+      reason: `Percept health ok · model=${data.model ?? "percept-1"} · ${url}`,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "health failed";
+    return { ok: false, reason: `Mazed health error: ${message}` };
   }
-  if (key) {
-    return { ok: false, reason: "MAZED_API_KEY set; MAZED_API_URL unset (no HTTP probe)" };
-  }
-  return { ok: false, reason: "MAZED_API_URL set; MAZED_API_KEY unset (no HTTP probe)" };
 }
 
 async function main(): Promise<void> {
@@ -249,7 +262,7 @@ async function main(): Promise<void> {
     ["Supabase", await checkSupabase()],
     ["Apify", await checkApify()],
     ["LiveKit", await checkLivekit()],
-    ["Mazed", checkMazed()],
+    ["Mazed", await checkMazed()],
   ];
 
   for (const [name, result] of results) {

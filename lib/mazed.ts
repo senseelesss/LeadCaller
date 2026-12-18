@@ -1,17 +1,33 @@
-import type { Brief, CallerLiveState, Transcript, TranscriptTurn } from "@/lib/contracts";
+import type {
+  Brief,
+  CallerLiveState,
+  Transcript,
+  TranscriptTurn,
+} from "@/lib/contracts";
 import type { GrokToolDefinition } from "@/lib/grok";
 
 /**
- * Mazed voice integration surface for LeadCaller.
+ * Mazed Percept-1 integration for LeadCaller.
  *
- * IMPORTANT: Do not invent Mazed HTTP/WebSocket endpoints.
- * Official protocol/docs from the Mazed mentor must be pasted before
- * implementing a live session client here. Until then, Caller falls back
- * to demo / grok-sim, and the LiveKit + Python worker path is preferred
- * when LIVEKIT_* + MAZED_API_KEY are set with a verified Realtime base URL.
+ * Official docs: https://percept.mazed.ai
+ * Protocol: LiveKit Agents + `livekit-plugins-mazed` (Python).
+ * Default API: https://percept.mazed.ai (override only if Mazed says so).
+ *
+ * There is no invented Node speech-to-speech client here. Live calls go:
+ * browser (livekit-client) → LiveKit room → voice-agent/agent.py →
+ * mazed.realtime.RealtimeModel(voice="sophie").
  */
 
 export type MazedVoice = "sophie" | "derek";
+
+export const MAZED_DEFAULT_API_URL = "https://percept.mazed.ai";
+export const MAZED_DOCS_URL = "https://percept.mazed.ai";
+
+export const MAZED_PERCEPT1_DEFAULTS = {
+  model: "percept-1" as const,
+  voice: "sophie" as MazedVoice,
+  english_only_beta: true,
+};
 
 export interface MazedSessionConfig {
   model: "percept-1";
@@ -35,11 +51,6 @@ export interface MazedSessionConfig {
   };
 }
 
-export const MAZED_PERCEPT1_DEFAULTS = {
-  model: "percept-1" as const,
-  voice: "sophie" as MazedVoice,
-};
-
 export interface MazedCallOptions {
   brief: Brief;
   systemPrompt: string;
@@ -56,9 +67,8 @@ export function isMazedConfigured(): boolean {
   return Boolean(process.env.MAZED_API_KEY?.trim());
 }
 
-export function getMazedApiUrl(): string | null {
-  const url = process.env.MAZED_API_URL?.trim();
-  return url || null;
+export function getMazedApiUrl(): string {
+  return process.env.MAZED_API_URL?.trim() || MAZED_DEFAULT_API_URL;
 }
 
 export function createMazedSessionConfig(
@@ -90,23 +100,43 @@ export function createMazedSessionConfig(
   };
 }
 
+/** Lightweight health probe against the official Percept API (no invented paths). */
+export async function checkMazedHealth(): Promise<{
+  ok: boolean;
+  detail: string;
+}> {
+  if (!isMazedConfigured()) {
+    return { ok: false, detail: "MAZED_API_KEY not set" };
+  }
+  try {
+    const res = await fetch(`${getMazedApiUrl().replace(/\/$/, "")}/v1/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) {
+      return { ok: false, detail: `health HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as { ok?: boolean; model?: string };
+    return {
+      ok: Boolean(data.ok),
+      detail: data.model ? `model ${data.model}` : "ok",
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 /**
- * Live Mazed speech-to-speech via guessed REST/WS endpoints is intentionally
- * disabled. Wire the real mentor-provided protocol here (or use the LiveKit
- * Python worker in voice-agent/). Caller must catch and fall back.
+ * Node-side "run Mazed call" is not supported — Percept-1 joins a LiveKit room
+ * via the Python plugin. Caller falls back to demo/grok-sim; live voice uses
+ * /call + voice-agent.
  */
 export async function runMazedCall(_options: MazedCallOptions): Promise<Transcript> {
-  const base = getMazedApiUrl();
-  if (!isMazedConfigured()) {
-    throw new Error("MAZED_API_KEY is not configured");
-  }
-  if (!base) {
-    throw new Error(
-      "MAZED_API_URL is not set. Ask the Mazed mentor for the official base URL and protocol — do not use invented defaults."
-    );
-  }
   throw new Error(
-    "Mazed live session client is waiting for official docs/SDK from the mentor. " +
-      "Use the LiveKit browser room + voice-agent Python worker, or demo/grok-sim fallback until the protocol is confirmed."
+    "Live Mazed voice runs through LiveKit + voice-agent (see https://percept.mazed.ai). " +
+      "Use /call with LIVEKIT_* keys, or demo/grok-sim fallback."
   );
 }

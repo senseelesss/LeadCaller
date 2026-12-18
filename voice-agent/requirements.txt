@@ -1,5 +1,4 @@
-livekit-agents>=1.0.0
-livekit-plugins-silero>=1.0.0
+livekit-agents~=1.8
+livekit-plugins-mazed @ https://percept.mazed.ai/downloads/livekit_plugins_mazed-0.1.0-py3-none-any.whl
 httpx>=0.28.0
-supabase>=2.10.0
 python-dotenv>=1.0.1

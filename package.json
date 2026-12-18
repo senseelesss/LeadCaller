@@ -17,9 +17,11 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@livekit/components-react": "^2.9.26",
     "@supabase/supabase-js": "^2.120.1",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "livekit-client": "^2.26.3",
     "livekit-server-sdk": "^2.21.0",
     "lucide-react": "^1.94.0",
     "next": "16.5.3",
